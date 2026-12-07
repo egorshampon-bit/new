@@ -1,5 +1,6 @@
 import os
 import json
+import sqlite3
 import logging
 from contextlib import asynccontextmanager
 from typing import List, Dict, Any, Optional
@@ -499,4 +500,50 @@ async def get_recent_users(limit: int = 15) -> List[Dict[str, Any]]:
         )
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
+
+
+def create_db_backup(dest_path: str) -> None:
+    """Creates a consistent snapshot of the SQLite database (including WAL frames)."""
+    db_dir = os.path.dirname(config.DB_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
+    src = sqlite3.connect(config.DB_PATH, timeout=30.0)
+    dst = sqlite3.connect(dest_path)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+
+def restore_db_from_file(src_path: str) -> None:
+    """Validates an uploaded SQLite file and atomically restores it into the live database."""
+    src = sqlite3.connect(src_path)
+    try:
+        integrity = src.execute("PRAGMA integrity_check;").fetchone()
+        if not integrity or integrity[0] != "ok":
+            raise ValueError("Файл базы данных повреждён (ошибка integrity_check).")
+
+        tables = {
+            row[0]
+            for row in src.execute(
+                "SELECT name FROM sqlite_master WHERE type='table';"
+            ).fetchall()
+        }
+        if not {"channels", "posts"}.issubset(tables):
+            raise ValueError("В файле отсутствуют обязательные таблицы channels / posts.")
+
+        db_dir = os.path.dirname(config.DB_PATH)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+
+        dst = sqlite3.connect(config.DB_PATH, timeout=30.0)
+        try:
+            dst.execute("PRAGMA busy_timeout=30000;")
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
 

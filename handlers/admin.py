@@ -1,9 +1,12 @@
 import asyncio
 import logging
+import os
+import tempfile
 import time
+from datetime import datetime
 from typing import Optional
 from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, FSInputFile
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
@@ -11,6 +14,7 @@ from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
 
 import config
 from database import (
+    init_db,
     is_user_admin,
     set_user_admin,
     get_admin_stats,
@@ -18,6 +22,8 @@ from database import (
     get_all_broadcast_users,
     mark_user_blocked,
     add_or_update_user,
+    create_db_backup,
+    restore_db_from_file,
 )
 from keyboards import (
     get_admin_main_keyboard,
@@ -35,6 +41,7 @@ class AdminStates(StatesGroup):
     waiting_for_password = State()
     waiting_for_broadcast_content = State()
     confirm_broadcast = State()
+    waiting_for_db_restore = State()
 
 
 def format_admin_dashboard() -> str:
@@ -292,7 +299,97 @@ async def cb_broadcast_start(call: CallbackQuery, state: FSMContext, bot: Bot):
     )
 
 
-# --- 7. Exit Admin Panel ---
+# --- 7. Database Backup & Restore ---
+@router.callback_query(F.data == "admin_backup")
+async def cb_admin_backup(call: CallbackQuery):
+    if not await is_user_admin(call.from_user.id):
+        await call.answer("Доступ запрещен.", show_alert=True)
+        return
+
+    await call.answer("Формирую бэкап базы данных...")
+    fd, tmp_path = tempfile.mkstemp(suffix=".sqlite")
+    os.close(fd)
+    try:
+        await asyncio.to_thread(create_db_backup, tmp_path)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M")
+        await call.message.answer_document(
+            document=FSInputFile(tmp_path, filename=f"bot_backup_{stamp}.sqlite"),
+            caption=(
+                "💾 <b>Резервная копия базы данных</b>\n\n"
+                "Сохраните этот файл. Для переноса на новый сервер откройте админку "
+                "на новом сервере ➔ «📥 Восстановить БД» и отправьте этот файл боту."
+            ),
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        logger.exception(f"Failed to create DB backup: {e}")
+        await call.message.answer(f"❌ Ошибка при создании бэкапа: {e}")
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+@router.callback_query(F.data == "admin_restore")
+async def cb_admin_restore_start(call: CallbackQuery, state: FSMContext):
+    if not await is_user_admin(call.from_user.id):
+        await call.answer("Доступ запрещен.", show_alert=True)
+        return
+
+    await state.set_state(AdminStates.waiting_for_db_restore)
+    await call.message.edit_text(
+        "📥 <b>Восстановление базы данных</b>\n\n"
+        "Отправьте сюда файл бэкапа (<code>.sqlite</code>), полученный ранее.\n"
+        "<i>Текущая база будет заменена содержимым этого файла.</i>",
+        reply_markup=get_admin_back_keyboard(),
+        parse_mode="HTML"
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_for_db_restore)
+async def process_db_restore(message: Message, state: FSMContext, bot: Bot):
+    if not await is_user_admin(message.from_user.id):
+        await state.clear()
+        return
+
+    if not message.document:
+        await message.answer("❗️ Пожалуйста, отправьте файл базы данных (.sqlite) как документ.")
+        return
+
+    fd, tmp_path = tempfile.mkstemp(suffix=".sqlite")
+    os.close(fd)
+    try:
+        file_info = await bot.get_file(message.document.file_id)
+        await bot.download_file(file_info.file_path, destination=tmp_path)
+
+        await asyncio.to_thread(restore_db_from_file, tmp_path)
+        await init_db()
+        await set_user_admin(message.from_user.id, 1)
+        await state.clear()
+
+        stats = await get_admin_stats()
+        await message.answer(
+            "✅ <b>База данных успешно восстановлена!</b>\n\n"
+            f"• Пользователей: <b>{stats['total_users']}</b>\n"
+            f"• Каналов: <b>{stats['total_channels']}</b>\n"
+            f"• Постов в очереди: <b>{stats['posts_pending']}</b>",
+            reply_markup=get_admin_main_keyboard(),
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        logger.exception(f"Failed to restore DB: {e}")
+        await message.answer(
+            f"❌ Ошибка восстановления: <code>{e}</code>\n"
+            "Проверьте файл и попробуйте снова или нажмите «Назад в админку».",
+            reply_markup=get_admin_back_keyboard(),
+            parse_mode="HTML"
+        )
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+# --- 8. Exit Admin Panel ---
 @router.callback_query(F.data == "admin_exit")
 async def cb_admin_exit(call: CallbackQuery, state: FSMContext):
     await state.clear()

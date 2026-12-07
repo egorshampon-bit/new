@@ -89,6 +89,10 @@ def get_admin_main_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="📊 Статистика бота", callback_data="admin_stats")],
             [InlineKeyboardButton(text="📢 Сделать рассылку", callback_data="admin_broadcast")],
             [InlineKeyboardButton(text="👥 Список пользователей", callback_data="admin_users")],
+            [
+                InlineKeyboardButton(text="💾 Скачать бэкап БД", callback_data="admin_backup"),
+                InlineKeyboardButton(text="📥 Восстановить БД", callback_data="admin_restore"),
+            ],
             [InlineKeyboardButton(text="🚪 Выйти из админки", callback_data="admin_exit")]
         ]
     )

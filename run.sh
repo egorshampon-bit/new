@@ -12,7 +12,7 @@ if [ ! -f ".env" ]; then
 fi
 
 # Detect python executable
-PYTHON_BIN="../esoteric_growth_engine/.venv/bin/python"
+PYTHON_BIN="$DIR/.venv/bin/python"
 if [ ! -f "$PYTHON_BIN" ]; then
     if command -v python3 >/dev/null 2>&1; then
         PYTHON_BIN="python3"

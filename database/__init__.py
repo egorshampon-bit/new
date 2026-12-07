@@ -26,6 +26,8 @@ from database.models import (
     get_all_broadcast_users,
     mark_user_blocked,
     get_recent_users,
+    create_db_backup,
+    restore_db_from_file,
 )
 
 __all__ = [
@@ -56,4 +58,6 @@ __all__ = [
     "get_all_broadcast_users",
     "mark_user_blocked",
     "get_recent_users",
+    "create_db_backup",
+    "restore_db_from_file",
 ]
